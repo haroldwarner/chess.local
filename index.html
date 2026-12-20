@@ -695,7 +695,8 @@
     background: var(--pill-white-bg);
     transition: height 0.38s cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .board-column.flipped .eval-fill {
+  .board-column.flipped .eval-fill,
+  .eval-gauge.flipped .eval-fill {
     bottom: auto;
     top: 0;
   }
@@ -727,8 +728,10 @@
   }
   .eval-score.white-pos { bottom: 5px; color: var(--pill-white-fg); }
   .eval-score.black-pos { top: 5px; color: var(--pill-black-fg); }
-  .board-column.flipped .eval-score.white-pos { bottom: auto; top: 5px; }
-  .board-column.flipped .eval-score.black-pos { top: auto; bottom: 5px; }
+  .board-column.flipped .eval-score.white-pos,
+  .eval-gauge.flipped .eval-score.white-pos { bottom: auto; top: 5px; }
+  .board-column.flipped .eval-score.black-pos,
+  .eval-gauge.flipped .eval-score.black-pos { top: auto; bottom: 5px; }
 
   /* 8x8 Chessboard */
   .board-wrap {
@@ -1768,7 +1771,7 @@
 
   @media (max-width: 980px) {
     :root {
-      --board-size: min(calc(100vw - 56px), 540px);
+      --board-size: max(240px, min(calc(100vw - 64px), calc(100vh - var(--topbar-h) - 150px), 560px));
     }
     .workspace {
       grid-template-columns: 1fr;
@@ -5207,44 +5210,47 @@
         name: 'Club Player',
         elo: '~1650 Elo',
         shortElo: '~1650',
-        baseDepth: 5,
-        maxDepth: 7,
-        endgameBonusDepth: 2,
-        quiesceDepth: 8,
-        maxNodes: 160000,
+        baseDepth: 6,
+        maxDepth: 10,
+        endgameBonusDepth: 4,
+        quiesceDepth: 11,
+        maxNodes: 340000,
         minThinkMs: 240,
-        softTimeMs: 620,
-        hardTimeMs: 1000,
-        topNoise: 8
+        softTimeMs: 820,
+        hardTimeMs: 1550,
+        criticalCapMs: 2400,
+        topNoise: 6
       },
       cm: {
         id: 'cm',
         name: 'Candidate Master',
         elo: '~2050 Elo',
         shortElo: '~2050',
-        baseDepth: 6,
-        maxDepth: 8,
-        endgameBonusDepth: 3,
-        quiesceDepth: 9,
-        maxNodes: 360000,
+        baseDepth: 8,
+        maxDepth: 12,
+        endgameBonusDepth: 5,
+        quiesceDepth: 12,
+        maxNodes: 780000,
         minThinkMs: 320,
-        softTimeMs: 1180,
-        hardTimeMs: 2000,
-        topNoise: 2
+        softTimeMs: 1520,
+        hardTimeMs: 2750,
+        criticalCapMs: 3800,
+        topNoise: 1
       },
       fm: {
         id: 'fm',
         name: 'FIDE Master',
         elo: '~2350+ Elo',
         shortElo: '~2350+',
-        baseDepth: 7,
-        maxDepth: 10,
-        endgameBonusDepth: 4,
-        quiesceDepth: 10,
-        maxNodes: 720000,
+        baseDepth: 9,
+        maxDepth: 15,
+        endgameBonusDepth: 6,
+        quiesceDepth: 14,
+        maxNodes: 1650000,
         minThinkMs: 400,
-        softTimeMs: 1780,
-        hardTimeMs: 3000,
+        softTimeMs: 2350,
+        hardTimeMs: 3800,
+        criticalCapMs: 5000,
         topNoise: 0
       }
     };
@@ -5267,14 +5273,14 @@
     let searchGen = 1;
 
     // Precomputed Logarithmic Late Move Reductions (LMR) table
-    const LMR_TABLE = Array.from({ length: 32 }, (_, d) =>
+    const LMR_TABLE = Array.from({ length: 48 }, (_, d) =>
       Array.from({ length: 64 }, (_, m) => {
         if (d < 3 || m < 3) return 0;
         return Math.max(1, Math.min(d - 2, Math.floor(0.65 + Math.log(d) * Math.log(m) / 2.25)));
       })
     );
 
-    const MAX_PLY = 40;
+    const MAX_PLY = 56;
     const killers = Array.from({ length: MAX_PLY }, () => [0, 0]);
     const history = [new Int32Array(64 * 64), new Int32Array(64 * 64)];
     const counterMoves = [new Int32Array(64 * 64), new Int32Array(64 * 64)];
@@ -5393,13 +5399,18 @@
       complexity = Math.max(0.15, Math.min(1.0, complexity));
 
       const isEndgame = phase <= 8;
-      const targetMaxDepth = Math.min(13, tier.maxDepth + (isEndgame ? tier.endgameBonusDepth : 0));
+      const isCritical = inCheck || promoCount > 0 || hotPawn || (bigCapture && hangingTension >= 1) || complexity >= 0.78;
+      const targetMaxDepth = Math.min(18, tier.maxDepth + (isEndgame ? tier.endgameBonusDepth : (isCritical ? 2 : 0)));
 
-      // Dynamic complexity-scaled timing with organic jitter, strictly capped at 1s / 2s / 3s per tier
-      const jitter = 0.85 + Math.random() * 0.30;
+      // Dynamic complexity-scaled timing with organic jitter + situational burst in critical positions
+      const jitter = 0.86 + Math.random() * 0.28;
+      const criticalCapMs = tier.criticalCapMs || tier.hardTimeMs;
+      const effHardCap = isCritical
+        ? Math.min(criticalCapMs, Math.round(tier.hardTimeMs + (criticalCapMs - tier.hardTimeMs) * Math.max(0, (complexity - 0.55) / 0.45)))
+        : tier.hardTimeMs;
       const hardMs = Math.min(
-        tier.hardTimeMs,
-        Math.max(tier.minThinkMs + 140, Math.round((tier.minThinkMs + (tier.hardTimeMs - tier.minThinkMs) * Math.pow(complexity, 0.85)) * jitter))
+        effHardCap,
+        Math.max(tier.minThinkMs + 160, Math.round((tier.minThinkMs + (effHardCap - tier.minThinkMs) * Math.pow(complexity, 0.82)) * jitter))
       );
       const softMs = Math.min(
         hardMs - 60,
@@ -5407,16 +5418,18 @@
       );
       const minDisplayMs = Math.min(
         hardMs - 40,
-        Math.round((tier.minThinkMs * (0.62 + 0.65 * complexity)) * jitter)
+        Math.round((tier.minThinkMs * (0.58 + 0.62 * complexity)) * jitter)
       );
 
       return {
         complexity,
         isTactical: inCheck || promoCount > 0 || bigCapture || captureCount >= 4 || hotPawn,
+        isCritical,
         isEndgame,
         targetMaxDepth,
         softMs,
         hardMs,
+        criticalCapMs,
         minDisplayMs
       };
     }
@@ -5590,7 +5603,7 @@
         // Passed-pawn push OR high-value recapture onto previous destination square (+1 ply extension)
         const prevToSq = prevPacked & 63;
         const curToSq = (mv.toR << 3) | mv.toF;
-        const isRecap = !inCheck && mv.captured && PIECE_VALUES[mv.captured] >= 300 && curToSq === prevToSq && depth <= 5;
+        const isRecap = !inCheck && mv.captured && PIECE_VALUES[mv.captured] >= 300 && curToSq === prevToSq && depth <= 8;
         const ext = ((isPassedPush || isRecap) && ply < MAX_PLY - 6) ? 1 : 0;
         let score;
 
@@ -5793,15 +5806,17 @@
       const baselineEval = TacticalAndLogicEngine.evaluate(engine, tierId);
       const plan = computeDynamicPlan(engine, tierId, legal, prevEvalCp);
       if (hintMode) {
-        plan.softMs = 780;
-        plan.hardMs = 1180;
+        plan.softMs = 1350;
+        plan.hardMs = 2400;
+        plan.criticalCapMs = 3200;
         plan.minDisplayMs = 0;
-        plan.targetMaxDepth = 9;
+        plan.targetMaxDepth = 13;
       } else if (quickMode) {
-        plan.softMs = 380;
-        plan.hardMs = 620;
+        plan.softMs = 520;
+        plan.hardMs = 880;
+        plan.criticalCapMs = 1100;
         plan.minDisplayMs = 0;
-        plan.targetMaxDepth = 6;
+        plan.targetMaxDepth = 8;
       }
 
       const rootMeta = legal.map(mv => {
@@ -5815,13 +5830,14 @@
 
       const startTime = performance.now();
       let softDeadline = startTime + plan.softMs;
-      const hardDeadline = startTime + plan.hardMs;
+      let hardDeadline = startTime + plan.hardMs;
+      const maxBurstDeadline = startTime + (plan.criticalCapMs || plan.hardMs);
 
       const ctx = {
         tierId,
         quiesceDepth: tierCfg.quiesceDepth,
         nodes: 0,
-        maxNodes: hintMode ? 380000 : (quickMode ? 140000 : tierCfg.maxNodes),
+        maxNodes: hintMode ? 900000 : (quickMode ? 260000 : tierCfg.maxNodes),
         deadline: hardDeadline,
         aborted: false
       };
@@ -5954,14 +5970,15 @@
               if (!bestChanged && !scoreDropped && d >= 4 && dominantMargin >= 230 && elapsedSoFar >= Math.max(240, plan.softMs * 0.36)) {
                 return finish();
               }
-              // Score-Instability Dynamic Extension: if best move flipped or score dropped sharply, extend soft budget up to hard cap
-              if ((bestChanged || scoreDropped) && d >= 4 && softDeadline < hardDeadline - 80) {
-                softDeadline = Math.min(hardDeadline - 50, softDeadline + Math.round((hardDeadline - softDeadline) * 0.55));
-              }
-
-              // Dynamic Fail-Low / Best-Move-Change Time Extension!
-              if ((bestChanged || scoreDropped) && softDeadline < hardDeadline) {
-                softDeadline = Math.min(hardDeadline, softDeadline + Math.round(plan.softMs * 0.45));
+              // Situational Deep Extension: on PV flip or sharp score drop, silently extend hard & soft deadlines up to criticalCapMs
+              if ((bestChanged || scoreDropped) && d >= 4) {
+                if (hardDeadline < maxBurstDeadline) {
+                  hardDeadline = Math.min(maxBurstDeadline, hardDeadline + Math.round((maxBurstDeadline - hardDeadline) * 0.65));
+                  ctx.deadline = hardDeadline;
+                }
+                if (softDeadline < hardDeadline - 60) {
+                  softDeadline = Math.min(hardDeadline - 50, softDeadline + Math.round(plan.softMs * 0.55));
+                }
               }
 
               prevBestPacked = topItem.item.packed;
@@ -6005,7 +6022,7 @@
         const safety = TacticalAndLogicEngine.assessMoveMaterialSafety(engine, mv);
         return { mv, packed: packMove(mv), info, safety, lastScore: info.bonus };
       });
-      const ctx = { tierId, quiesceDepth: 6, nodes: 0, maxNodes: 85000, deadline: performance.now() + 350, aborted: false };
+      const ctx = { tierId, quiesceDepth: 9, nodes: 0, maxNodes: 190000, deadline: performance.now() + 650, aborted: false };
       let completed = null;
       for (let d = 2; d <= 5; d++) {
         rootMeta.sort((a, b) => b.lastScore - a.lastScore);
@@ -6119,7 +6136,7 @@
     }
 
     // Fast multi-move reference search for AnalysisCore (returns top 2 moves & exact CP from White's POV, abort-safe!)
-    function searchPositionFast(realEngine, depth = 2, maxNodes = 45000, maxMs = 60) {
+    function searchPositionFast(realEngine, depth = 3, maxNodes = 75000, maxMs = 90) {
       const e = realEngine.cloneForSearch();
       const legal = e.generateLegalMoves(false);
       if (legal.length === 0) {
@@ -6195,7 +6212,7 @@
     }
 
     // Same-depth exact move-pair evaluator for AnalysisCore (eliminates odd/even horizon drift!)
-    function evaluateMovePair(realEngine, playedUci, depth = 3, maxNodes = 65000, maxMs = 85) {
+    function evaluateMovePair(realEngine, playedUci, depth = 4, maxNodes = 115000, maxMs = 135) {
       const e = realEngine.cloneForSearch();
       const legal = e.generateLegalMoves(false);
       if (legal.length === 0) {
@@ -6432,7 +6449,7 @@
       }
       if (engineBeforeOpt && mv) {
         const playedUci = mv.uci || engineBeforeOpt.moveToUCI(mv);
-        const pair = ChessAI.evaluateMovePair(engineBeforeOpt, playedUci, 2, 22000, 26);
+        const pair = ChessAI.evaluateMovePair(engineBeforeOpt, playedUci, 3, 42000, 48);
         const isSacrifice = pair.legalCount > 1 && !(mv.san && mv.san.includes('#'))
           ? isGenuineSacrifice(engineBeforeOpt, mv)
           : false;
@@ -6507,7 +6524,7 @@
           } else {
             // Exact same-depth Move-Pair evaluation: bestMove, 2ndBest & playedMove at depth 3 + quiescence
             // from the IDENTICAL root position (eliminates 100% of odd/even horizon oscillation!)
-            const pair = ChessAI.evaluateMovePair(replay, mvRecord.uci, 3, 62000, 75);
+            const pair = ChessAI.evaluateMovePair(replay, mvRecord.uci, 4, 115000, 125);
             if (ply === 0) refinedTimeline[0] = pair.bestCpWhite;
 
             const legalMv = replay.generateLegalMoves(false).find(m => replay.moveToUCI(m) === mvRecord.uci);
@@ -7456,9 +7473,8 @@
         ev = ChessAI.evaluateForGauge(snap, snap.turn, tierId);
         evalCache.set(cacheKey, ev);
       }
-      const isMobile = window.innerWidth < 920;
-
       el.evalGauge.classList.toggle('flipped', flipped);
+      if (el.boardColumn) el.boardColumn.classList.toggle('flipped', flipped);
       el.evalGauge.title = `Evaluation: ${ev.text} (${ev.label})`;
 
       let pctWhite;
@@ -7468,13 +7484,9 @@
         pctWhite = Math.max(4, Math.min(96, 50 + 50 * Math.tanh(ev.cp / 400)));
       }
 
-      if (isMobile) {
-        el.evalFill.style.width = pctWhite.toFixed(1) + '%';
-        el.evalFill.style.height = '100%';
-      } else {
-        el.evalFill.style.height = pctWhite.toFixed(1) + '%';
-        el.evalFill.style.width = '100%';
-      }
+      // Eval gauge is always vertical across desktop & portrait viewports
+      el.evalFill.style.height = pctWhite.toFixed(1) + '%';
+      el.evalFill.style.width = '100%';
 
       el.evalScore.textContent = ev.barText || ev.text;
       if (ev.cp >= 0) {
@@ -7907,11 +7919,9 @@
       ChessAI.findBestMoveAsync(engine, tierId, {
         prevEvalCp: lastKnownWhiteCp,
         isCancelled: () => token !== searchToken,
-        onProgress: ({ depth, elapsedMs }) => {
+        onProgress: () => {
           if (token !== searchToken) return;
-          if (el.thinkMeta) {
-            el.thinkMeta.textContent = `Depth ${depth} · ${(elapsedMs / 1000).toFixed(1)}s`;
-          }
+          if (el.thinkMeta) el.thinkMeta.textContent = '';
         }
       }).then(result => {
         if (token !== searchToken) return;
